@@ -98,9 +98,13 @@ def build_ytdlp_cmd(target_url: str, payload: dict, out_tpl: str) -> list[str]:
         if "Podcast" in audio_preset:
             cmd += ["--postprocessor-args", "ffmpeg:-ac 1 -b:a 64k"]
         elif "Ringtone" in audio_preset:
-            cmd += ["--download-sections", "*00:00-00:30"]
+            cmd += ["--download-sections", "*00:00-00:30", "--downloader-args", "ffmpeg_i:-tls_verify 0"]
     elif mode == "CLIP":
-        cmd += ["--download-sections", f"*{clip_start}-{clip_end}", "--force-keyframes-at-cuts"]
+        cmd += [
+            "--download-sections", f"*{clip_start}-{clip_end}",
+            "--force-keyframes-at-cuts",
+            "--downloader-args", "ffmpeg_i:-tls_verify 0",
+        ]
         if is_kick_url(target_url):
             cmd += ["--hls-use-mpegts"]
         if clip_audio_only:

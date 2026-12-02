@@ -312,6 +312,7 @@ class VelaDownloadEngine(private val context: Context) {
                     AudioPreset.RINGTONE_30S -> {
                         request.addOption("--audio-quality", "192K")
                         request.addOption("--download-sections", "*00:00-00:30")
+                        request.addOption("--downloader-args", "ffmpeg_i:-tls_verify 0")
                     }
                 }
                 if (options.embedThumbnail) {
@@ -325,6 +326,7 @@ class VelaDownloadEngine(private val context: Context) {
                 val end = options.clipEnd.trim().ifBlank { "00:30" }
                 request.addOption("--download-sections", "*$start-$end")
                 request.addOption("--force-keyframes-at-cuts")
+                request.addOption("--downloader-args", "ffmpeg_i:-tls_verify 0")
                 if (PlatformType.detect(url) == PlatformType.KICK) {
                     request.addOption("--hls-use-mpegts")
                 }
