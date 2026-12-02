@@ -556,6 +556,21 @@ fun GrabScreen(
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(15 to "+15s", 30 to "+30s", 60 to "+1m", 120 to "+2m").forEach { (sec, label) ->
+                                FilterChip(
+                                    selected = false,
+                                    onClick = {
+                                        val nextEnd = addSecondsToTimestamp(state.options.clipStart, sec)
+                                        onUpdateOptions { it.copy(clipEnd = nextEnd) }
+                                    },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -742,5 +757,20 @@ private fun SaveTemplateDialog(
             }
         }
     )
+}
+
+private fun addSecondsToTimestamp(start: String, deltaSec: Int): String {
+    val parts = start.trim().split(":").mapNotNull { it.toIntOrNull() }
+    val baseSec = when (parts.size) {
+        1 -> parts[0]
+        2 -> parts[0] * 60 + parts[1]
+        3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
+        else -> 0
+    }.coerceAtLeast(0)
+    val total = baseSec + deltaSec
+    val h = total / 3600
+    val m = (total % 3600) / 60
+    val s = total % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
 }
 

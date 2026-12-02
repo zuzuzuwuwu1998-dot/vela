@@ -18,6 +18,8 @@ import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 
 data class DownloadResult(
     val outputFile: File?,
@@ -75,13 +77,17 @@ class VelaDownloadEngine(private val context: Context) {
         }
     }
 
-    private fun applyCommonNetworkOptions(request: YoutubeDLRequest, cookiesTxt: String) {
+    private fun applyCommonNetworkOptions(request: YoutubeDLRequest, cookiesTxt: String, url: String = "") {
         request.addOption("--no-check-certificates")
         request.addOption("--geo-bypass")
         request.addOption(
             "--user-agent",
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         )
+        if (PlatformType.detect(url) == PlatformType.KICK) {
+            request.addOption("--referer", "https://kick.com/")
+            request.addOption("--add-header", "Origin:https://kick.com")
+        }
         if (cookiesTxt.isNotBlank()) {
             val cookieFile = File(context.filesDir, "vela_cookies.txt")
             cookieFile.writeText(cookiesTxt)
@@ -89,26 +95,92 @@ class VelaDownloadEngine(private val context: Context) {
         }
     }
 
+    private data class IgEmbedMedia(
+        val videoUrl: String,
+        val title: String,
+        val uploader: String,
+        val thumbnailUrl: String?
+    )
+
+    private fun fetchInstagramEmbedMedia(url: String): IgEmbedMedia? {
+        val shortcode = Regex("""/(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)""")
+            .find(url)?.groupValues?.getOrNull(1) ?: return null
+        val embedUrl = "https://www.instagram.com/p/$shortcode/embed/captioned/"
+        val conn = (URL(embedUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10_000
+            readTimeout = 10_000
+            setRequestProperty(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            )
+            setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+        }
+        val html = try {
+            if (conn.responseCode !in 200..299) return null
+            conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+
+        fun unescapeJsonUrl(raw: String): String = raw
+            .replace("\\u0026", "&")
+            .replace("\\/", "/")
+            .replace("&amp;", "&")
+
+        val videoRaw = Regex(""""video_url"\s*:\s*"([^"]+)"""").find(html)?.groupValues?.getOrNull(1)
+            ?: Regex("""<video[^>]+src="([^"]+)"""").find(html)?.groupValues?.getOrNull(1)
+            ?: return null
+        val videoUrl = unescapeJsonUrl(videoRaw)
+        val thumbRaw = Regex(""""display_url"\s*:\s*"([^"]+)"""").find(html)?.groupValues?.getOrNull(1)
+        val uploader = Regex(""""username"\s*:\s*"([^"]+)"""").find(html)?.groupValues?.getOrNull(1)
+            ?.let { "@$it" } ?: "Instagram"
+        return IgEmbedMedia(
+            videoUrl = videoUrl,
+            title = "Instagram Reel ($shortcode)",
+            uploader = uploader,
+            thumbnailUrl = thumbRaw?.let(::unescapeJsonUrl)
+        )
+    }
+
     suspend fun fetchMediaInfo(url: String, cookiesTxt: String = ""): Result<MediaPreview> = withContext(Dispatchers.IO) {
         runCatching {
-            val request = YoutubeDLRequest(url).apply {
-                addOption("--no-playlist")
-                addOption("--socket-timeout", "15")
-                applyCommonNetworkOptions(this, cookiesTxt)
+            try {
+                val request = YoutubeDLRequest(url).apply {
+                    addOption("--no-playlist")
+                    addOption("--socket-timeout", "15")
+                    applyCommonNetworkOptions(this, cookiesTxt, url)
+                }
+                val info = YoutubeDL.getInstance().getInfo(request)
+                val approxBytes = info.formats
+                    ?.mapNotNull { it.fileSizeApproximate.takeIf { s -> s > 0 } ?: it.fileSize.takeIf { s -> s > 0 } }
+                    ?.maxOrNull()
+                MediaPreview(
+                    url = url,
+                    title = info.title ?: "Untitled Media",
+                    uploader = info.uploader ?: info.uploaderId ?: "Unknown Creator",
+                    durationSec = info.duration.toLong(),
+                    thumbnailUrl = info.thumbnail,
+                    platform = PlatformType.detect(url),
+                    estimatedSizeMb = approxBytes?.let { it / (1024.0 * 1024.0) }
+                )
+            } catch (err: Throwable) {
+                if (PlatformType.detect(url) == PlatformType.INSTAGRAM) {
+                    val ig = fetchInstagramEmbedMedia(url)
+                    if (ig != null) {
+                        return@runCatching MediaPreview(
+                            url = url,
+                            title = ig.title,
+                            uploader = ig.uploader,
+                            durationSec = 0L,
+                            thumbnailUrl = ig.thumbnailUrl,
+                            platform = PlatformType.INSTAGRAM,
+                            estimatedSizeMb = null
+                        )
+                    }
+                }
+                throw err
             }
-            val info = YoutubeDL.getInstance().getInfo(request)
-            val approxBytes = info.formats
-                ?.mapNotNull { it.fileSizeApproximate.takeIf { s -> s > 0 } ?: it.fileSize.takeIf { s -> s > 0 } }
-                ?.maxOrNull()
-            MediaPreview(
-                url = url,
-                title = info.title ?: "Untitled Media",
-                uploader = info.uploader ?: info.uploaderId ?: "Unknown Creator",
-                durationSec = info.duration.toLong(),
-                thumbnailUrl = info.thumbnail,
-                platform = PlatformType.detect(url),
-                estimatedSizeMb = approxBytes?.let { it / (1024.0 * 1024.0) }
-            )
         }
     }
 
@@ -124,8 +196,25 @@ class VelaDownloadEngine(private val context: Context) {
             val markerPrefix = "VELA_${taskId.take(8)}_"
             val request = buildRequest(url, options, outDir, markerPrefix, cookiesTxt)
 
-            val response = YoutubeDL.getInstance().execute(request, taskId) { progress, etaInSeconds, line ->
-                onProgress(progress.coerceIn(0f, 100f), etaInSeconds, line ?: "")
+            val response = try {
+                YoutubeDL.getInstance().execute(request, taskId) { progress, etaInSeconds, line ->
+                    onProgress(progress.coerceIn(0f, 100f), etaInSeconds, line ?: "")
+                }
+            } catch (err: Throwable) {
+                if (PlatformType.detect(url) == PlatformType.INSTAGRAM) {
+                    val ig = fetchInstagramEmbedMedia(url)
+                        ?: throw IllegalStateException(
+                            "Instagram blocked anonymous request. Paste cookies.txt in Settings or retry later.",
+                            err
+                        )
+                    onProgress(5f, 0L, "Using Instagram embed fallback...")
+                    val fallbackRequest = buildRequest(ig.videoUrl, options, outDir, markerPrefix, cookiesTxt)
+                    YoutubeDL.getInstance().execute(fallbackRequest, taskId) { progress, etaInSeconds, line ->
+                        onProgress(progress.coerceIn(0f, 100f), etaInSeconds, line ?: "")
+                    }
+                } else {
+                    throw err
+                }
             }
 
             val outputFile = findDownloadedFile(outDir, markerPrefix)
@@ -178,7 +267,7 @@ class VelaDownloadEngine(private val context: Context) {
         request.addOption("-o", template)
         request.addOption("--no-mtime")
         request.addOption("--no-playlist")
-        applyCommonNetworkOptions(request, cookiesTxt)
+        applyCommonNetworkOptions(request, cookiesTxt, url)
 
         if (options.useAria2c) {
             request.addOption("--external-downloader", "aria2c")
@@ -236,6 +325,9 @@ class VelaDownloadEngine(private val context: Context) {
                 val end = options.clipEnd.trim().ifBlank { "00:30" }
                 request.addOption("--download-sections", "*$start-$end")
                 request.addOption("--force-keyframes-at-cuts")
+                if (PlatformType.detect(url) == PlatformType.KICK) {
+                    request.addOption("--hls-use-mpegts")
+                }
                 if (options.clipAudioOnly) {
                     request.addOption("-x")
                     request.addOption("--audio-format", "mp3")

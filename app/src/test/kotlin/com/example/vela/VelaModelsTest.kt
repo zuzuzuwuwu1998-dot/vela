@@ -12,6 +12,8 @@ class VelaModelsTest {
         assertEquals(PlatformType.TIKTOK, PlatformType.detect("https://www.tiktok.com/@lavendergadget/video/7422251697185033488"))
         assertEquals(PlatformType.YOUTUBE, PlatformType.detect("https://youtu.be/dQw4w9WgXcQ"))
         assertEquals(PlatformType.INSTAGRAM, PlatformType.detect("https://www.instagram.com/reel/ABC123/"))
+        assertEquals(PlatformType.KICK, PlatformType.detect("https://kick.com/xqc/clips/clip_01JXYZ"))
+        assertEquals(PlatformType.KICK, PlatformType.detect("https://kick.com/video/12345"))
         assertEquals(PlatformType.X_TWITTER, PlatformType.detect("https://x.com/user/status/123"))
         assertEquals(PlatformType.GENERIC, PlatformType.detect("https://example.com/video.mp4"))
     }

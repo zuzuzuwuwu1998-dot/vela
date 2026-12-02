@@ -603,6 +603,7 @@
       if (u.includes('reddit.com') || u.includes('redd.it')) return 'Reddit';
       if (u.includes('bilibili.com') || u.includes('b23.tv')) return 'Bilibili';
       if (u.includes('twitch.tv')) return 'Twitch';
+      if (u.includes('kick.com') || u.includes('kick.gg')) return 'Kick';
       if (u.includes('pinterest.com') || u.includes('pin.it')) return 'Pinterest';
       if (u.includes('vimeo.com')) return 'Vimeo';
       if (u.includes('capcut.com')) return 'CapCut';
@@ -643,7 +644,7 @@
       ta.rows = isBatch ? 4 : 2;
       ta.placeholder = isBatch
         ? 'Paste multiple URLs (one per line)...'
-        : 'Paste video or audio link (YouTube, TikTok, IG, X)...';
+        : 'Paste video or audio link (YouTube, TikTok, Kick, IG, X)...';
     }
 
     function switchTab(tab) {
@@ -743,6 +744,23 @@
       }
     }
 
+    function applyClipDuration(deltaSec) {
+      const startEl = document.getElementById('clip-start');
+      const endEl = document.getElementById('clip-end');
+      if (!startEl || !endEl) return;
+      const parts = startEl.value.trim().split(':').map(n => parseInt(n, 10)).filter(n => !isNaN(n));
+      let base = 0;
+      if (parts.length === 1) base = parts[0];
+      else if (parts.length === 2) base = parts[0] * 60 + parts[1];
+      else if (parts.length === 3) base = parts[0] * 3600 + parts[1] * 60 + parts[2];
+      const total = Math.max(0, base) + deltaSec;
+      const h = Math.floor(total / 3600);
+      const m = Math.floor((total % 3600) / 60);
+      const s = total % 60;
+      const pad = n => String(n).padStart(2, '0');
+      endEl.value = h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+    }
+
     function setMode(mode, btn) {
       currentMode = mode;
       document.querySelectorAll('.seg-btn').forEach(b => b.classList.remove('active'));
@@ -781,11 +799,19 @@
         `;
       } else if (currentMode === 'CLIP') {
         box.innerHTML = `
-          <div style="font-size:0.84rem;font-weight:700;color:var(--tertiary);">✂️ Segment Klip</div>
+          <div style="font-size:0.84rem;font-weight:700;color:var(--tertiary);">✂️ Segment Klip (YouTube, Kick VOD/Clip, IG, dll)</div>
           <div class="two-col">
             <input id="clip-start" class="field-input" value="00:00" placeholder="Start (MM:SS)" />
             <input id="clip-end" class="field-input" value="00:30" placeholder="End (MM:SS)" />
           </div>
+          <div class="chip-group">
+            ${[15, 30, 60, 120].map(sec =>
+              `<button class="chip-btn" onclick="applyClipDuration(${sec})">+${sec >= 60 ? (sec / 60) + 'm' : sec + 's'}</button>`
+            ).join('')}
+          </div>
+          <label style="display:flex;align-items:center;gap:8px;font-size:0.82rem;color:var(--muted);cursor:pointer;">
+            <input id="clip-audio-only" type="checkbox" /> Extract as Audio Clip (MP3)
+          </label>
         `;
       } else {
         box.innerHTML = `
@@ -802,6 +828,7 @@
 
       const clipStart = document.getElementById('clip-start')?.value || '00:00';
       const clipEnd = document.getElementById('clip-end')?.value || '00:30';
+      const clipAudioOnly = Boolean(document.getElementById('clip-audio-only')?.checked);
       const customArgs = document.getElementById('cmd-args')?.value || '';
 
       closeSheet('config-sheet');
@@ -839,6 +866,7 @@
                 audioPreset: selectedAudio,
                 clipStart,
                 clipEnd,
+                clipAudioOnly,
                 customArgs
               })
             });

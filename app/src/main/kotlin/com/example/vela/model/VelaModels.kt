@@ -15,6 +15,7 @@ enum class PlatformType(val label: String, val badgeHex: Long) {
     REDDIT("Reddit", 0xFFFF4500),
     BILIBILI("Bilibili", 0xFF00A1D6),
     TWITCH("Twitch", 0xFF9146FF),
+    KICK("Kick", 0xFF53FC18),
     PINTEREST("Pinterest", 0xFFE60023),
     VIMEO("Vimeo", 0xFF1AB7EA),
     CAPCUT("CapCut", 0xFF00F0FF),
@@ -34,6 +35,7 @@ enum class PlatformType(val label: String, val badgeHex: Long) {
                 "reddit.com" in lower || "v.redd.it" in lower || "redd.it" in lower -> REDDIT
                 "bilibili.com" in lower || "b23.tv" in lower -> BILIBILI
                 "twitch.tv" in lower -> TWITCH
+                "kick.com" in lower || "kick.gg" in lower -> KICK
                 "pinterest.com" in lower || "pin.it" in lower -> PINTEREST
                 "vimeo.com" in lower -> VIMEO
                 "capcut.com" in lower -> CAPCUT

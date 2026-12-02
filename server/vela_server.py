@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -22,22 +23,70 @@ DOWNLOAD_ROOT.mkdir(parents=True, exist_ok=True)
 JOBS: dict[str, dict] = {}
 JOBS_LOCK = threading.Lock()
 
+BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
-def run_download_job(job_id: str, payload: dict) -> None:
-    url = payload.get("url", "").strip()
+
+def is_kick_url(url: str) -> bool:
+    u = url.lower()
+    return "kick.com" in u or "kick.gg" in u
+
+
+def is_instagram_url(url: str) -> bool:
+    u = url.lower()
+    return "instagram.com" in u or "instagr.am" in u
+
+
+def platform_ytdlp_flags(url: str) -> list[str]:
+    flags = ["--no-check-certificates", "--geo-bypass", "--user-agent", BROWSER_UA]
+    if is_kick_url(url):
+        flags += ["--impersonate", "chrome", "--referer", "https://kick.com/", "--add-header", "Origin:https://kick.com"]
+    return flags
+
+
+def fetch_instagram_embed(url: str) -> dict | None:
+    m = re.search(r"/(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)", url)
+    if not m:
+        return None
+    shortcode = m.group(1)
+    embed_url = f"https://www.instagram.com/p/{shortcode}/embed/captioned/"
+    req = urllib.request.Request(
+        embed_url,
+        headers={"User-Agent": BROWSER_UA, "Accept-Language": "en-US,en;q=0.9"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            html = resp.read().decode("utf-8", errors="replace")
+    except Exception:
+        return None
+
+    def unescape(val: str) -> str:
+        return val.replace("\\u0026", "&").replace("\\/", "/").replace("&amp;", "&")
+
+    vid_match = re.search(r'"video_url"\s*:\s*"([^"]+)"', html) or re.search(r'<video[^>]+src="([^"]+)"', html)
+    if not vid_match:
+        return None
+    thumb_match = re.search(r'"display_url"\s*:\s*"([^"]+)"', html)
+    user_match = re.search(r'"username"\s*:\s*"([^"]+)"', html)
+    return {
+        "video_url": unescape(vid_match.group(1)),
+        "title": f"Instagram Reel ({shortcode})",
+        "uploader": f"@{user_match.group(1)}" if user_match else "Instagram",
+        "thumbnail": unescape(thumb_match.group(1)) if thumb_match else None,
+        "duration": None,
+    }
+
+
+def build_ytdlp_cmd(target_url: str, payload: dict, out_tpl: str) -> list[str]:
     mode = payload.get("mode", "VIDEO")
     quality = payload.get("quality", "1080p")
     container = payload.get("container", "MP4").lower()
     audio_preset = payload.get("audioPreset", "MP3 320k")
     clip_start = payload.get("clipStart", "00:00").strip() or "00:00"
     clip_end = payload.get("clipEnd", "00:30").strip() or "00:30"
+    clip_audio_only = bool(payload.get("clipAudioOnly", False))
     custom_args = payload.get("customArgs", "").strip()
 
-    job_dir = DOWNLOAD_ROOT / job_id[:8]
-    job_dir.mkdir(parents=True, exist_ok=True)
-    out_tpl = str(job_dir / "%(title).80s.%(ext)s")
-
-    cmd = ["yt-dlp", "--newline", "--no-playlist", "--no-check-certificates", "--geo-bypass", "-o", out_tpl]
+    cmd = ["yt-dlp", "--newline", "--no-playlist", *platform_ytdlp_flags(target_url), "-o", out_tpl]
 
     if mode == "AUDIO":
         fmt = "mp3"
@@ -51,12 +100,13 @@ def run_download_job(job_id: str, payload: dict) -> None:
         elif "Ringtone" in audio_preset:
             cmd += ["--download-sections", "*00:00-00:30"]
     elif mode == "CLIP":
-        cmd += [
-            "--download-sections", f"*{clip_start}-{clip_end}",
-            "--force-keyframes-at-cuts",
-            "-f", "bv*[height<=1080]+ba/b[height<=1080]/b",
-            "--merge-output-format", "mp4",
-        ]
+        cmd += ["--download-sections", f"*{clip_start}-{clip_end}", "--force-keyframes-at-cuts"]
+        if is_kick_url(target_url):
+            cmd += ["--hls-use-mpegts"]
+        if clip_audio_only:
+            cmd += ["-x", "--audio-format", "mp3"]
+        else:
+            cmd += ["-f", "bv*[height<=1080]+ba/b[height<=1080]/b", "--merge-output-format", "mp4"]
     elif mode == "COMMAND" and custom_args:
         cmd += shlex.split(custom_args)
     else:
@@ -65,25 +115,45 @@ def run_download_job(job_id: str, payload: dict) -> None:
         fmt_expr = f"bv*[height<={h}]+ba/b[height<={h}]/b" if h else "bv*+ba/b"
         cmd += ["-f", fmt_expr, "--merge-output-format", container, "--add-metadata"]
 
-    cmd.append(url)
+    cmd.append(target_url)
+    return cmd
+
+
+def _exec_ytdlp(job_id: str, cmd: list[str]) -> int:
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    pct_re = re.compile(r"\[download\]\s+(\d+(?:\.\d+)?)%")
+    for line in proc.stdout or []:
+        m = pct_re.search(line)
+        if m:
+            pct = float(m.group(1))
+            with JOBS_LOCK:
+                JOBS[job_id]["progress"] = min(99.0, pct)
+                JOBS[job_id]["statusLine"] = line.strip()
+    return proc.wait()
+
+
+def run_download_job(job_id: str, payload: dict) -> None:
+    url = payload.get("url", "").strip()
+    job_dir = DOWNLOAD_ROOT / job_id[:8]
+    job_dir.mkdir(parents=True, exist_ok=True)
+    out_tpl = str(job_dir / "%(title).80s.%(ext)s")
+    cmd = build_ytdlp_cmd(url, payload, out_tpl)
 
     try:
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-        )
-        pct_re = re.compile(r"\[download\]\s+(\d+(?:\.\d+)?)%")
-        for line in proc.stdout or []:
-            m = pct_re.search(line)
-            if m:
-                pct = float(m.group(1))
-                with JOBS_LOCK:
-                    JOBS[job_id]["progress"] = min(99.0, pct)
-                    JOBS[job_id]["statusLine"] = line.strip()
-        code = proc.wait()
+        code = _exec_ytdlp(job_id, cmd)
+        if code != 0 and is_instagram_url(url):
+            with JOBS_LOCK:
+                JOBS[job_id]["statusLine"] = "Trying Instagram embed fallback..."
+            ig = fetch_instagram_embed(url)
+            if ig and ig.get("video_url"):
+                fallback_cmd = build_ytdlp_cmd(ig["video_url"], payload, out_tpl)
+                code = _exec_ytdlp(job_id, fallback_cmd)
         if code != 0:
             raise RuntimeError(f"yt-dlp exited with code {code}")
 
@@ -192,7 +262,7 @@ class VelaHandler(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "Missing url"})
             try:
                 out = subprocess.check_output(
-                    ["yt-dlp", "-J", "--no-playlist", "--socket-timeout", "15", url],
+                    ["yt-dlp", "-J", "--no-playlist", "--socket-timeout", "15", *platform_ytdlp_flags(url), url],
                     text=True,
                     stderr=subprocess.DEVNULL,
                 )
@@ -204,6 +274,15 @@ class VelaHandler(BaseHTTPRequestHandler):
                     "duration": info.get("duration"),
                 })
             except Exception as exc:
+                if is_instagram_url(url):
+                    ig = fetch_instagram_embed(url)
+                    if ig:
+                        return self._json(200, {
+                            "title": ig["title"],
+                            "uploader": ig["uploader"],
+                            "thumbnail": ig["thumbnail"],
+                            "duration": ig["duration"],
+                        })
                 return self._json(500, {"error": str(exc)})
 
         if path == "/api/download":
