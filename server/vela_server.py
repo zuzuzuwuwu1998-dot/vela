@@ -183,11 +183,22 @@ def run_download_job(job_id: str, payload: dict) -> None:
             JOBS[job_id]["statusLine"] = f"Error: {exc}"
 
 
+_YTDLP_VERSION: str | None = None
+
+
+def _get_ytdlp_version() -> str:
+    global _YTDLP_VERSION
+    if _YTDLP_VERSION is None:
+        _YTDLP_VERSION = subprocess.check_output(["yt-dlp", "--version"], text=True).strip()
+    return _YTDLP_VERSION
+
+
 class VelaHandler(BaseHTTPRequestHandler):
     def _cors(self) -> None:
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Private-Network", "true")
 
     def _json(self, code: int, data: dict) -> None:
         body = json.dumps(data).encode("utf-8")
@@ -217,8 +228,7 @@ class VelaHandler(BaseHTTPRequestHandler):
                 return
 
         if path == "/health":
-            ver = subprocess.check_output(["yt-dlp", "--version"], text=True).strip()
-            return self._json(200, {"ok": True, "ytdlp": ver})
+            return self._json(200, {"ok": True, "ytdlp": _get_ytdlp_version()})
 
         if path.startswith("/api/status/"):
             job_id = path.split("/")[-1]
