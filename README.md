@@ -2,6 +2,7 @@
 
 Vela is a modern Material 3 Android media downloader powered by `yt-dlp`, `FFmpeg`, and `Aria2c`.
 
+- **Download Android APK (Latest)**: https://github.com/zuzuzuwuwu1998-dot/vela/releases/latest
 - **Web Preview (GitHub Pages)**: https://zuzuzuwuwu1998-dot.github.io/vela/
 - **Repository**: https://github.com/zuzuzuwuwu1998-dot/vela
 
